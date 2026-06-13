@@ -20,18 +20,26 @@
     font-size: 14px; line-height: 1.6;
   }
   .panel b { font-size: 18px; }
-  #title {
+  #title-badge {
     position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
     background: rgba(255,255,255,0.88); border-radius: 12px;
-    padding: 8px 18px; font-size: 16px; font-weight: bold;
+    padding: 8px 18px; font-size: 15px; font-weight: bold;
     box-shadow: 0 2px 8px rgba(0,0,0,0.2); pointer-events: none; user-select: none;
-    white-space: nowrap;
+    white-space: nowrap; transition: background 0.5s, color 0.5s;
   }
   #toast {
-    position: fixed; top: 70px; left: 50%; transform: translateX(-50%);
-    background: rgba(60,60,60,0.85); color: #fff; border-radius: 20px;
-    padding: 8px 20px; font-size: 14px; opacity: 0; transition: opacity 0.4s;
-    pointer-events: none; white-space: nowrap;
+    position: fixed; top: 72px; left: 50%; transform: translateX(-50%);
+    background: rgba(40,40,40,0.88); color: #fff; border-radius: 20px;
+    padding: 8px 22px; font-size: 15px; font-weight: bold;
+    opacity: 0; transition: opacity 0.35s; pointer-events: none; white-space: nowrap;
+    z-index: 10;
+  }
+  #combo {
+    position: fixed; top: 120px; left: 50%; transform: translateX(-50%);
+    font-size: 28px; font-weight: 900; color: #ff6b00;
+    opacity: 0; pointer-events: none; user-select: none;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.3); transition: opacity 0.3s;
+    z-index: 10;
   }
   #hint {
     position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
@@ -40,7 +48,7 @@
     white-space: nowrap;
   }
   @media (max-width: 480px) {
-    #title { display: none; }
+    #title-badge { display: none; }
     .panel { font-size: 12px; padding: 6px 10px; }
     .panel b { font-size: 15px; }
   }
@@ -48,18 +56,21 @@
 </head>
 <body>
 <canvas id="game"></canvas>
-<div id="title">🕊️ ハトに餌やり 〜俯瞰の広場〜</div>
+<div id="title-badge">🕊️ ハトに餌やり</div>
 <div id="hud">
   <div class="panel">餌袋 🌾 <b id="bag">40</b><br>食べられた餌 <b id="fed">0</b></div>
   <div class="panel">ハト 🕊️ <b id="count">12</b><br>最高記録 <b id="best">0</b></div>
 </div>
 <div id="toast"></div>
+<div id="combo"></div>
 <div id="hint">タップ / クリックで餌をまくと、ハトがわらわら集まるよ</div>
+
 <script>
 (() => {
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
   let W = 0, H = 0;
+  let shakeX = 0, shakeY = 0;
 
   function resize() {
     canvas.width = window.innerWidth * devicePixelRatio;
@@ -78,10 +89,22 @@
   let bag = BAG_MAX;
   let fed = 0;
   let best = 0;
-  try { best = parseInt(localStorage.getItem('hato2_best') || '0', 10) || 0; } catch (e) {}
+  try { best = parseInt(localStorage.getItem('hato3_best') || '0', 10) || 0; } catch (e) {}
+
   const seeds = [];
   const pigeons = [];
   const particles = [];
+  const poops = [];       // うんちマーク
+  let hawkTimer = 0;      // 鷹パニックタイマー
+  let hawkActive = false;
+  let hawkX = 0, hawkY = 0, hawkVX = 0, hawkVY = 0, hawkSize = 0;
+  let shakeDuration = 0;
+
+  // コンボ
+  let lastTapTime = 0;
+  let comboCount = 0;
+  let comboDisplay = 0;   // 表示用
+
   let toastTimer = 0;
 
   const $bag = document.getElementById('bag');
@@ -89,28 +112,55 @@
   const $count = document.getElementById('count');
   const $best = document.getElementById('best');
   const $toast = document.getElementById('toast');
+  const $combo = document.getElementById('combo');
+  const $titleBadge = document.getElementById('title-badge');
   $best.textContent = best;
 
-  function toast(msg) {
+  // ---------- 称号システム ----------
+  const TITLES = [
+    { min: 0,   label: '🕊️ ハトに餌やり', bg: 'rgba(255,255,255,0.88)', col: '#333' },
+    { min: 20,  label: '🌾 ベテラン餌やり師', bg: 'rgba(220,255,200,0.92)', col: '#2a6e00' },
+    { min: 50,  label: '👑 カリスマ餌やり師', bg: 'rgba(255,240,180,0.92)', col: '#b87000' },
+    { min: 100, label: '💥 ハト使い', bg: 'rgba(255,210,210,0.92)', col: '#c00000' },
+    { min: 200, label: '🌀 混沌の使者', bg: 'rgba(200,180,255,0.95)', col: '#5500cc' },
+    { min: 350, label: '😈 神', bg: 'rgba(40,0,60,0.95)', col: '#ff88ff' },
+    { min: 500, label: '💀 何かが壊れた', bg: '#000', col: '#ff0' },
+  ];
+  let lastTitleIdx = -1;
+  function updateTitle() {
+    let idx = 0;
+    for (let i = TITLES.length - 1; i >= 0; i--) {
+      if (pigeons.length >= TITLES[i].min) { idx = i; break; }
+    }
+    const t = TITLES[idx];
+    $titleBadge.textContent = t.label;
+    $titleBadge.style.background = t.bg;
+    $titleBadge.style.color = t.col;
+    if (idx !== lastTitleIdx && lastTitleIdx >= 0) {
+      toast('称号更新！ ' + t.label);
+      if (idx >= 4) shakeDuration = 0.6;
+    }
+    lastTitleIdx = idx;
+  }
+
+  function toast(msg, duration) {
     $toast.textContent = msg;
     $toast.style.opacity = 1;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { $toast.style.opacity = 0; }, 2000);
+    toastTimer = setTimeout(() => { $toast.style.opacity = 0; }, duration || 2200);
   }
   function updateHud() {
     $bag.textContent = Math.floor(bag);
     $fed.textContent = fed;
     $count.textContent = pigeons.length;
     $best.textContent = best;
+    updateTitle();
   }
 
-  // ---------- Background (静的に一度だけ生成する装飾) ----------
-  const trees = [];
-  const benches = [];
-  const stones = [];
+  // ---------- Background ----------
+  const trees = [], benches = [], stones = [];
   function genScenery() {
     trees.length = 0; benches.length = 0; stones.length = 0;
-    // 周囲に木
     const n = Math.max(6, Math.floor((W + H) / 180));
     for (let i = 0; i < n; i++) {
       const edge = i % 4;
@@ -121,10 +171,8 @@
       else { x = W - 20 - Math.random() * 40; y = Math.random() * H; }
       trees.push({ x, y, r: 26 + Math.random() * 22, tone: Math.random() });
     }
-    // ベンチ(上下に1つずつ)
     benches.push({ x: W * 0.22, y: H * 0.18, ang: 0.1 });
     benches.push({ x: W * 0.78, y: H * 0.82, ang: -0.15 });
-    // 石畳のばらつき
     for (let i = 0; i < 40; i++) {
       stones.push({ x: Math.random() * W, y: Math.random() * H, r: 1 + Math.random() * 2.5, a: 0.04 + Math.random() * 0.08 });
     }
@@ -141,23 +189,27 @@
     { body: '#6b6f76', wing: '#54585f', head: '#45494f' },
   ];
 
-  function makePigeon(flyIn) {
+  function makePigeon(flyIn, giant) {
+    const gs = giant ? (3.5 + Math.random() * 2.5) : (0.85 + Math.random() * 0.35);
     const p = {
       x: 40 + Math.random() * (W - 80),
       y: 80 + Math.random() * (H - 160),
-      ang: Math.random() * Math.PI * 2,   // 向き(進行方向)
-      scale: 0.85 + Math.random() * 0.35,
-      pal: PALETTES[Math.floor(Math.random() * PALETTES.length)],
-      state: 'idle',     // idle | seek | crowd | eat | flyin
+      ang: Math.random() * Math.PI * 2,
+      scale: gs,
+      giant: !!giant,
+      pal: giant
+        ? { body: '#c8a050', wing: '#a07830', head: '#805020' }  // 金色でかハト
+        : PALETTES[Math.floor(Math.random() * PALETTES.length)],
+      state: 'idle',
       target: null,
       tx: 0, ty: 0,
       timer: Math.random() * 2,
-      alert: 0,          // 反応の遅れ(わらわら感)
+      alert: giant ? 0 : Math.random() * 0.3,
       step: Math.random() * Math.PI * 2,
       peck: 0,
       flap: 0,
-      vx: 0, vy: 0,
-      fly: 0,            // 高度(flyin用 1→0)
+      fly: 0,
+      panic: 0,   // 鷹パニック残り時間
     };
     if (flyIn) {
       p.state = 'flyin';
@@ -165,23 +217,22 @@
       p.tx = 60 + Math.random() * (W - 120);
       p.ty = 100 + Math.random() * (H - 200);
       const edge = Math.floor(Math.random() * 4);
-      if (edge === 0) { p.x = -60; p.y = Math.random() * H; }
-      else if (edge === 1) { p.x = W + 60; p.y = Math.random() * H; }
-      else if (edge === 2) { p.x = Math.random() * W; p.y = -60; }
-      else { p.x = Math.random() * W; p.y = H + 60; }
+      if (edge === 0) { p.x = -80; p.y = Math.random() * H; }
+      else if (edge === 1) { p.x = W + 80; p.y = Math.random() * H; }
+      else if (edge === 2) { p.x = Math.random() * W; p.y = -80; }
+      else { p.x = Math.random() * W; p.y = H + 80; }
       p.ang = Math.atan2(p.ty - p.y, p.tx - p.x);
     }
     pigeons.push(p);
     return p;
   }
-  for (let i = 0; i < START_PIGEONS; i++) makePigeon(false);
+  for (let i = 0; i < START_PIGEONS; i++) makePigeon(false, false);
 
   function seedCentroid() {
     let sx = 0, sy = 0, n = 0;
     for (const s of seeds) { if (!s.eaten) { sx += s.x; sy += s.y; n++; } }
     return n ? { x: sx / n, y: sy / n, n } : null;
   }
-
   function nearestFreeSeed(p) {
     let bestSeed = null, bestD = Infinity;
     for (const s of seeds) {
@@ -195,26 +246,72 @@
   // ---------- Input ----------
   function scatter(cx, cy) {
     if (bag < 1) { toast('餌がない… 少し待つと補充されるよ'); return; }
-    const n = Math.min(8, Math.floor(bag));
+
+    // コンボ計算
+    const now = performance.now();
+    if (now - lastTapTime < 900) {
+      comboCount = Math.min(comboCount + 1, 10);
+    } else {
+      comboCount = 1;
+    }
+    lastTapTime = now;
+    comboDisplay = comboCount;
+    if (comboCount >= 3) {
+      $combo.textContent = 'COMBO x' + comboCount + '!!';
+      $combo.style.opacity = 1;
+      setTimeout(() => { $combo.style.opacity = 0; }, 900);
+    }
+
+    const base = Math.min(8, Math.floor(bag));
+    const n = Math.min(base * comboCount, Math.floor(bag));
     bag -= n;
+
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
-      const r = Math.random() * 46;
+      const r = Math.random() * 54;
       seeds.push({
         x: Math.max(8, Math.min(W - 8, cx + Math.cos(a) * r)),
         y: Math.max(8, Math.min(H - 8, cy + Math.sin(a) * r)),
-        eaten: false, claimed: null,
-        pop: 0.001, // 出現アニメ
+        eaten: false, claimed: null, pop: 0.001,
       });
     }
-    // 全鳩が気づく(反応の遅れはランダム → わらわら感)
     for (const p of pigeons) {
-      if (p.state === 'flyin' || p.state === 'eat') continue;
-      p.alert = Math.random() * 0.6;
+      if (p.state === 'flyin' || p.state === 'eat' || p.panic > 0) continue;
+      p.alert = p.giant ? 0 : Math.random() * 0.5;
     }
     updateHud();
   }
   canvas.addEventListener('pointerdown', (e) => scatter(e.clientX, e.clientY));
+
+  // ---------- 鷹パニック ----------
+  function triggerHawk() {
+    if (hawkActive) return;
+    hawkActive = true;
+    hawkX = Math.random() < 0.5 ? -80 : W + 80;
+    hawkY = 80 + Math.random() * (H - 160);
+    hawkVX = hawkX < 0 ? 480 : -480;
+    hawkVY = (Math.random() - 0.5) * 160;
+    hawkSize = 60 + Math.random() * 40;
+    // 全鳩をパニックに
+    for (const p of pigeons) {
+      if (p.state === 'flyin') continue;
+      p.panic = 3.5 + Math.random() * 2;
+      p.ang = Math.random() * Math.PI * 2;
+      if (p.target) { p.target.claimed = null; p.target = null; }
+      p.state = 'panic';
+    }
+    toast('🦅 タカだ！逃げろ！！', 2500);
+    shakeDuration = 0.4;
+  }
+
+  // ---------- でかハト ----------
+  let giantTimer = 30 + Math.random() * 30;
+  function spawnGiant() {
+    makePigeon(true, true);
+    const n = pigeons.filter(p => p.giant).length;
+    toast('🐦 でかハト登場！(' + n + '体目)', 2500);
+    shakeDuration = 0.5;
+  }
 
   // ---------- Update ----------
   function angLerp(a, b, t) {
@@ -229,26 +326,79 @@
     if (bag < BAG_MAX) bag = Math.min(BAG_MAX, bag + dt * 1.5);
     for (const s of seeds) if (s.pop < 1) s.pop = Math.min(1, s.pop + dt * 5);
 
+    // 揺れ減衰
+    if (shakeDuration > 0) {
+      shakeDuration -= dt;
+      const mag = Math.min(shakeDuration, 0.3) * 14;
+      shakeX = (Math.random() - 0.5) * mag;
+      shakeY = (Math.random() - 0.5) * mag;
+    } else {
+      shakeX = 0; shakeY = 0;
+    }
+
+    // 鷹タイマー
+    hawkTimer -= dt;
+    if (hawkTimer <= 0 && pigeons.length >= 10) {
+      triggerHawk();
+      hawkTimer = 25 + Math.random() * 35;
+    }
+    if (hawkActive) {
+      hawkX += hawkVX * dt;
+      hawkY += hawkVY * dt;
+      if (hawkX < -200 || hawkX > W + 200) hawkActive = false;
+    }
+
+    // でかハトタイマー
+    giantTimer -= dt;
+    if (giantTimer <= 0) {
+      spawnGiant();
+      giantTimer = 40 + Math.random() * 60;
+    }
+
+    // うんちの経年劣化
+    for (let i = poops.length - 1; i >= 0; i--) {
+      poops[i].life -= dt * 0.04;
+      if (poops[i].life <= 0) poops.splice(i, 1);
+    }
+
     const cen = seedCentroid();
 
     for (const p of pigeons) {
       p.timer -= dt;
       if (p.alert > 0) {
         p.alert -= dt;
-        if (p.alert <= 0 && p.state !== 'flyin' && p.state !== 'eat') {
+        if (p.alert <= 0 && p.state !== 'flyin' && p.state !== 'eat' && p.panic <= 0) {
           p.state = 'seek'; p.target = null;
         }
       }
-      const base = 42 * p.scale;
+
+      // パニック処理
+      if (p.panic > 0) {
+        p.panic -= dt;
+        const sp = p.giant ? 200 : 340;
+        p.x += Math.cos(p.ang) * sp * dt;
+        p.y += Math.sin(p.ang) * sp * dt;
+        p.ang += (Math.random() - 0.5) * dt * 8;
+        p.step += dt * 20;
+        // 壁でバウンス
+        if (p.x < 10) { p.x = 10; p.ang = Math.PI - p.ang; }
+        if (p.x > W - 10) { p.x = W - 10; p.ang = Math.PI - p.ang; }
+        if (p.y < 10) { p.y = 10; p.ang = -p.ang; }
+        if (p.y > H - 10) { p.y = H - 10; p.ang = -p.ang; }
+        if (p.panic <= 0) { p.state = 'idle'; p.timer = 0.5; }
+        continue;
+      }
+
+      const base = (p.giant ? 28 : 42) * p.scale;
 
       if (p.state === 'flyin') {
         const dx = p.tx - p.x, dy = p.ty - p.y;
         const d = Math.hypot(dx, dy);
         p.flap += dt * 22;
         p.fly = Math.max(0, Math.min(1, d / 220));
-        if (d < 10) { p.state = cen ? 'seek' : 'idle'; p.fly = 0; p.timer = 0.3; }
+        if (d < 12) { p.state = cen ? 'seek' : 'idle'; p.fly = 0; p.timer = 0.3; }
         else {
-          const sp = 300;
+          const sp = p.giant ? 200 : 300;
           p.x += (dx / d) * sp * dt;
           p.y += (dy / d) * sp * dt;
           p.ang = angLerp(p.ang, Math.atan2(dy, dx), 0.2);
@@ -256,7 +406,6 @@
         continue;
       }
 
-      // 餌の再割り当て
       if (p.state === 'seek' || p.state === 'crowd') {
         if (!p.target || p.target.eaten || p.target.claimed !== p) {
           const s = nearestFreeSeed(p);
@@ -264,8 +413,7 @@
           else if (cen) { p.state = 'crowd'; p.target = null; }
           else { p.state = 'idle'; p.target = null; p.timer = 0.5 + Math.random(); }
         }
-      } else if (p.state === 'idle' && cen && p.alert <= 0 && !p.target) {
-        // 食べ終わった後など、餌が残っていれば再び向かう
+      } else if (p.state === 'idle' && cen && p.alert <= 0) {
         const s = nearestFreeSeed(p);
         if (s) { s.claimed = p; p.target = s; p.state = 'seek'; }
       }
@@ -275,48 +423,64 @@
       if (p.state === 'seek' && p.target) {
         const dx = p.target.x - p.x, dy = p.target.y - p.y;
         const d = Math.hypot(dx, dy);
-        if (d < 10 * p.scale) {
+        const eatRange = p.giant ? 18 : 10;
+        if (d < eatRange * p.scale) {
           p.state = 'eat';
-          p.timer = 0.5 + Math.random() * 0.3;
-          p.peck = 0;
+          const eatTime = p.giant ? 0.25 : (0.5 + Math.random() * 0.3);
+          p.timer = eatTime; p.peck = 0;
         } else {
           desX = dx / d; desY = dy / d; moving = true; sprint = true;
         }
       } else if (p.state === 'crowd' && cen) {
-        // 餌の山の周りでうろうろ(順番待ちでひしめく)
         const dx = cen.x - p.x, dy = cen.y - p.y;
         const d = Math.hypot(dx, dy);
         if (d > 36) { desX = dx / d; desY = dy / d; moving = true; sprint = d > 90; }
-        else if (Math.random() < dt * 2) {
-          // ときどき向きを変えてそわそわ
-          p.ang += (Math.random() - 0.5) * 1.2;
-        }
+        else if (Math.random() < dt * 2) p.ang += (Math.random() - 0.5) * 1.2;
       } else if (p.state === 'eat') {
-        p.peck += dt * 18;
+        p.peck += dt * (p.giant ? 12 : 18);
         if (p.timer <= 0) {
           if (p.target && !p.target.eaten) {
-            p.target.eaten = true;
-            fed++;
-            for (let i = 0; i < 5; i++) {
-              particles.push({ x: p.target.x, y: p.target.y, vx: (Math.random()-0.5)*60, vy: (Math.random()-0.5)*60, life: 0.4 });
+            const eatCount = p.giant ? Math.min(seeds.filter(s => !s.eaten).length, 4) : 1;
+            let eaten = 0;
+            for (const s of seeds) {
+              if (!s.eaten && eaten < eatCount) {
+                s.eaten = true; eaten++;
+                fed++;
+                for (let i = 0; i < 5; i++) {
+                  particles.push({ x: s.x, y: s.y, vx: (Math.random()-0.5)*60, vy: (Math.random()-0.5)*60, life: 0.4 });
+                }
+              }
             }
-            if (fed > best) { best = fed; try { localStorage.setItem('hato2_best', String(best)); } catch (e) {} }
-            if (fed % 10 === 0) {
-              for (let i = 0; i < 3; i++) makePigeon(true);
-              toast('🕊️ ハトの群れがやってきた!(' + pigeons.length + '羽)');
+            if (fed > best) { best = fed; try { localStorage.setItem('hato3_best', String(best)); } catch (e) {} }
+
+            // うんち！（でかハトは確率高め）
+            const poopChance = p.giant ? 0.6 : 0.12;
+            if (Math.random() < poopChance) {
+              poops.push({ x: p.x + (Math.random()-0.5)*16, y: p.y + (Math.random()-0.5)*16, life: 1.0, s: p.giant ? 1.6 : 1.0 });
+            }
+
+            // 10食ごとに鳩が増える
+            if (Math.floor((fed - eatCount) / 10) < Math.floor(fed / 10)) {
+              const add = 3;
+              for (let i = 0; i < add; i++) makePigeon(true, false);
+              if (pigeons.length % 50 === 0) {
+                toast('🕊️×' + pigeons.length + '羽！！もう止まらない！！', 3000);
+                shakeDuration = 0.8;
+              } else {
+                toast('🕊️ ハトがまた増えた！(' + pigeons.length + '羽)');
+              }
             }
             updateHud();
           }
           p.target = null;
-          p.state = (seeds.some(s => !s.eaten)) ? 'seek' : 'idle';
+          p.state = seeds.some(s => !s.eaten) ? 'seek' : 'idle';
           p.timer = 0.2 + Math.random() * 0.5;
         }
-      } else { // idle
+      } else {
         if (p.timer <= 0) {
           const r = Math.random();
-          if (r < 0.35) { // その場でついばむ
-            p.state = 'eat'; p.target = null; p.timer = 0.5; p.peck = 0;
-          } else if (r < 0.7) {
+          if (r < 0.35) { p.state = 'eat'; p.target = null; p.timer = 0.5; p.peck = 0; }
+          else if (r < 0.7) {
             p.tx = Math.max(20, Math.min(W - 20, p.x + (Math.random() - 0.5) * 220));
             p.ty = Math.max(60, Math.min(H - 20, p.y + (Math.random() - 0.5) * 220));
             p.timer = 2.5;
@@ -327,13 +491,13 @@
         if (d > 8) { desX = dx / d; desY = dy / d; moving = true; }
       }
 
-      // 分離(押し合いへし合い)
+      // 分離
       let sepX = 0, sepY = 0;
       for (const q of pigeons) {
         if (q === p || q.state === 'flyin') continue;
         const dx = p.x - q.x, dy = p.y - q.y;
         const d2 = dx * dx + dy * dy;
-        const minD = 22 * p.scale;
+        const minD = (p.giant || q.giant ? 38 : 22) * p.scale;
         if (d2 > 0.01 && d2 < minD * minD) {
           const d = Math.sqrt(d2);
           sepX += (dx / d) * (1 - d / minD);
@@ -346,8 +510,7 @@
         let vx = desX * speed + sepX * 60;
         let vy = desY * speed + sepY * 60;
         if (!moving) { vx = sepX * 50; vy = sepY * 50; }
-        p.x += vx * dt;
-        p.y += vy * dt;
+        p.x += vx * dt; p.y += vy * dt;
         p.x = Math.max(10, Math.min(W - 10, p.x));
         p.y = Math.max(10, Math.min(H - 10, p.y));
         const sp = Math.hypot(vx, vy);
@@ -356,7 +519,6 @@
           p.step += dt * (sprint ? 22 : 11);
         }
       } else {
-        // 食べながらも軽く押される
         p.x += sepX * 25 * dt;
         p.y += sepY * 25 * dt;
         if (p.target) p.ang = angLerp(p.ang, Math.atan2(p.target.y - p.y, p.target.x - p.x), 0.15);
@@ -374,14 +536,12 @@
 
   // ---------- Draw ----------
   function drawBackground() {
-    // 芝生
     const g = ctx.createRadialGradient(W / 2, H / 2, 60, W / 2, H / 2, Math.max(W, H) * 0.7);
     g.addColorStop(0, '#92b86e');
     g.addColorStop(1, '#7da85c');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
 
-    // 中央の石畳広場
     ctx.fillStyle = '#cfc3a5';
     ctx.beginPath();
     ctx.ellipse(W / 2, H / 2, Math.min(W, H) * 0.42, Math.min(W, H) * 0.36, 0, 0, Math.PI * 2);
@@ -389,22 +549,189 @@
     ctx.strokeStyle = 'rgba(120,105,75,0.35)';
     ctx.lineWidth = 3;
     ctx.stroke();
-    // 石畳の同心円
-    ctx.strokeStyle = 'rgba(120,105,75,0.15)';
-    ctx.lineWidth = 1;
-    for (let i = 1; i <= 3; i++) {
-      ctx.beginPath();
-      ctx.ellipse(W / 2, H / 2, Math.min(W, H) * 0.42 * i / 4, Math.min(W, H) * 0.36 * i / 4, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    // 小石
+  
     for (const st of stones) {
       ctx.fillStyle = 'rgba(90,80,60,' + st.a + ')';
       ctx.beginPath();
       ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
       ctx.fill();
     }
-    // ベンチ(上から見た長方形)
+    for (const b of benches) {
+      ctx.save();
+      ctx.translate(b.x, b.y); ctx.rotate(b.ang);
+      ctx.fillStyle = 'rgba(0,0,0,0.15)'; ctx.fillRect(-34, -8, 68, 22);
+      ctx.fillStyle = '#9c6b3c'; ctx.fillRect(-36, -12, 72, 20);
+      ctx.strokeStyle = '#7a4f28'; ctx.lineWidth = 2;
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath(); ctx.moveTo(-36, -12 + (i+1)*6.5); ctx.lineTo(36, -12 + (i+1)*6.5); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    for (const t of trees) {
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.beginPath(); ctx.ellipse(t.x+8, t.y+10, t.r, t.r*0.85, 0, 0, Math.PI*2); ctx.fill();
+      const tg = ctx.createRadialGradient(t.x-t.r*0.3, t.y-t.r*0.3, 2, t.x, t.y, t.r);
+      tg.addColorStop(0, t.tone < 0.5 ? '#7fb95e' : '#6fae52');
+      tg.addColorStop(1, t.tone < 0.5 ? '#4e8a35' : '#447d2e');
+      ctx.fillStyle = tg;
+      ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, Math.PI*2); ctx.fill();
+    }
+    for (const poop of poops) {
+      ctx.save(); ctx.globalAlpha = poop.life * 0.85;
+      ctx.font = Math.round(16 * poop.s) + 'px serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('\u{1F4A9}', poop.x, poop.y);
+      ctx.restore();
+    }
+  }
+
+  function drawSeed(s) {
+    const r = 2.6 * s.pop;
+    ctx.fillStyle = '#b8922e';
+    ctx.beginPath(); ctx.ellipse(s.x, s.y, r, r*0.75, s.x*7%3, 0, Math.PI*2); ctx.fill();
+  }
+
+  function drawHawk() {
+    if (!hawkActive) return;
+    ctx.save(); ctx.translate(hawkX, hawkY);
+    ctx.scale(hawkVX > 0 ? 1 : -1, 1);
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, hawkSize*0.3, hawkSize*0.15, 0, 0, Math.PI*2);
+    ctx.ellipse(-hawkSize*0.55, hawkSize*0.04, hawkSize*0.48, hawkSize*0.1, 0.2, 0, Math.PI*2);
+    ctx.ellipse(hawkSize*0.55, hawkSize*0.04, hawkSize*0.48, hawkSize*0.1, -0.2, 0, Math.PI*2);
+    ctx.fill(); ctx.restore();
+  }
+
+  function blendColor(hex, hex2, t) {
+    const r1=parseInt(hex.slice(1,3),16), g1=parseInt(hex.slice(3,5),16), b1=parseInt(hex.slice(5,7),16);
+    const r2=parseInt(hex2.slice(1,3),16), g2=parseInt(hex2.slice(3,5),16), b2=parseInt(hex2.slice(5,7),16);
+    return 'rgb('+Math.round(r1*(1-t)+r2*t)+','+Math.round(g1*(1-t)+g2*t)+','+Math.round(b1*(1-t)+b2*t)+')';
+  }
+
+  function drawPigeon(p) {
+    const s = p.scale * (1 + p.fly * 0.55);
+    ctx.save(); ctx.translate(p.x, p.y);
+    ctx.fillStyle = 'rgba(0,0,0,' + (p.giant ? 0.28 : 0.18 - p.fly*0.1) + ')';
+    ctx.beginPath(); ctx.ellipse(p.fly*14, p.fly*26, 11*p.scale, 7*p.scale, p.ang, 0, Math.PI*2); ctx.fill();
+    ctx.rotate(p.ang); ctx.scale(s, s);
+    const pa = p.panic > 0 ? Math.min(1, p.panic*0.4) : 0;
+    ctx.rotate((p.state!=='eat'&&p.state!=='panic') ? Math.sin(p.step)*0.06 : 0);
+    ctx.fillStyle = p.pal.wing;
+    ctx.beginPath(); ctx.moveTo(-6,0); ctx.lineTo(-17,-4.5); ctx.quadraticCurveTo(-19,0,-17,4.5); ctx.closePath(); ctx.fill();
+    if (p.fly > 0.05) {
+      const fl = Math.sin(p.flap);
+      ctx.fillStyle = p.pal.wing;
+      ctx.beginPath(); ctx.ellipse(-1,-7-fl*6,9,4+Math.abs(fl)*5,-0.5-fl*0.3,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(-1,7+fl*6,9,4+Math.abs(fl)*5,0.5+fl*0.3,0,Math.PI*2); ctx.fill();
+    }
+    ctx.fillStyle = p.giant ? '#d4a84b' : (pa>0 ? blendColor(p.pal.body,'#ff6644',pa*0.5) : p.pal.body);
+    ctx.beginPath(); ctx.ellipse(0,0,10,6.5,0,0,Math.PI*2); ctx.fill();
+    if (p.giant) { ctx.fillStyle='rgba(255,220,80,0.5)'; ctx.beginPath(); ctx.ellipse(0,0,6,4,0,0,Math.PI*2); ctx.fill(); }
+    if (p.fly <= 0.05) {
+      ctx.fillStyle = p.pal.wing;
+      ctx.beginPath(); ctx.ellipse(-1.5,-3.2,7,2.6,-0.12,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(-1.5,3.2,7,2.6,0.12,0,Math.PI*2); ctx.fill();
+    }
+    const bob = (p.state==='seek'||p.state==='crowd'||p.state==='idle'||p.state==='panic') ? Math.sin(p.step)*(p.state==='panic'?3:1.8) : 0;
+    const lunge = p.state==='eat' ? (Math.sin(p.peck)*0.5+0.5)*4.5 : 0;
+    const hx = 9.5 + bob + lunge;
+    ctx.fillStyle = 'rgba(90,170,130,0.5)'; ctx.beginPath(); ctx.ellipse(hx-3.5,0,2.8,2.4,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = p.giant ? '#a06030' : p.pal.head; ctx.beginPath(); ctx.arc(hx,0,3.6,0,Math.PI*2); ctx.fill();
+    if (p.panic > 0.5) {
+      ctx.strokeStyle='#ff0000'; ctx.lineWidth=0.8;
+      ctx.beginPath(); ctx.moveTo(hx-1,-2.5); ctx.lineTo(hx+2,-0.5); ctx.moveTo(hx+2,-2.5); ctx.lineTo(hx-1,-0.5); ctx.stroke();
+    } else {
+      ctx.fillStyle='#222'; ctx.beginPath(); ctx.arc(hx+0.8,-2.2,0.9,0,Math.PI*2); ctx.arc(hx+0.8,2.2,0.9,0,Math.PI*2); ctx.fill();
+    }
+    ctx.fillStyle='#4a4a4a'; ctx.beginPath(); ctx.moveTo(hx+3,-1.2); ctx.lineTo(hx+7.2,0); ctx.lineTo(hx+3,1.2); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.save(); ctx.translate(shakeX, shakeY);
+    drawBackground(); drawHawk();
+    for (const s of seeds) drawSeed(s);
+    const grounded = pigeons.filter(p=>p.fly<=0.05&&!p.giant).sort((a,b)=>a.y-b.y);
+    for (const p of grounded) drawPigeon(p);
+    for (const pt of particles) {
+      ctx.fillStyle='rgba(184,146,46,'+Math.max(0,pt.life*2.5)+')';
+      ctx.beginPath(); ctx.arc(pt.x,pt.y,2,0,Math.PI*2); ctx.fill();
+    }
+    for (const p of pigeons.filter(p=>p.fly>0.05)) drawPigeon(p);
+    for (const p of pigeons.filter(p=>p.giant)) drawPigeon(p);
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - prev) / 1000);
+    prev = now;
+    update(dt); draw();
+    if (Math.floor(bag) !== parseInt($bag.textContent,10)) updateHud();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
+ '#4a4a4a';
+    ctx.beginPath();
+    ctx.moveTo(hx + 3, -1.2);
+    ctx.lineTo(hx + 7.2, 0);
+    ctx.lineTo(hx + 3, 1.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
+    drawBackground();
+    drawHawk();
+    for (const s of seeds) drawSeed(s);
+    const grounded = pigeons.filter(p => p.fly <= 0.05 && !p.giant).sort((a, b) => a.y - b.y);
+    const flying = pigeons.filter(p => p.fly > 0.05);
+    const giants = pigeons.filter(p => p.giant);
+    for (const p of grounded) drawPigeon(p);
+    for (const pt of particles) {
+      ctx.fillStyle = 'rgba(184,146,46,' + Math.max(0, pt.life * 2.5) + ')';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const p of flying) drawPigeon(p);
+    for (const p of giants) drawPigeon(p);
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - prev) / 1000);
+    prev = now;
+    update(dt);
+    draw();
+    if (Math.floor(bag) !== parseInt($bag.textContent, 10)) updateHud();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
+  ctx.strokeStyle = 'rgba(120,105,75,0.15)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 3; i++) {
+      ctx.beginPath();
+      ctx.ellipse(W / 2, H / 2, Math.min(W, H) * 0.42 * i / 4, Math.min(W, H) * 0.36 * i / 4, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    for (const st of stones) {
+      ctx.fillStyle = 'rgba(90,80,60,' + st.a + ')';
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
     for (const b of benches) {
       ctx.save();
       ctx.translate(b.x, b.y);
@@ -423,7 +750,6 @@
       }
       ctx.restore();
     }
-    // 木(上から見た樹冠+影)
     for (const t of trees) {
       ctx.fillStyle = 'rgba(0,0,0,0.18)';
       ctx.beginPath();
@@ -436,10 +762,17 @@
       ctx.beginPath();
       ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.beginPath();
-      ctx.arc(t.x - t.r * 0.25, t.y - t.r * 0.25, t.r * 0.45, 0, Math.PI * 2);
-      ctx.fill();
+    }
+
+    // うんちマーク
+    for (const poop of poops) {
+      ctx.save();
+      ctx.globalAlpha = poop.life * 0.85;
+      ctx.font = Math.round(16 * poop.s) + 'px serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('💩', poop.x, poop.y);
+      ctx.restore();
     }
   }
 
@@ -451,14 +784,33 @@
     ctx.fill();
   }
 
-  // 上から見たハト
+  function drawHawk() {
+    if (!hawkActive) return;
+    ctx.save();
+    ctx.translate(hawkX, hawkY);
+    const dir = hawkVX > 0 ? 1 : -1;
+    ctx.scale(dir, 1);
+    const sz = hawkSize;
+    // 影だけ（地面への影として描く）
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    // 体
+    ctx.ellipse(0, 0, sz * 0.3, sz * 0.15, 0, 0, Math.PI * 2);
+    // 翼
+    ctx.ellipse(-sz * 0.55, sz * 0.04, sz * 0.48, sz * 0.1, 0.2, 0, Math.PI * 2);
+    ctx.ellipse(sz * 0.55, sz * 0.04, sz * 0.48, sz * 0.1, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   function drawPigeon(p) {
-    const s = p.scale * (1 + p.fly * 0.55); // 飛行中は大きく(高度感)
+    const s = p.scale * (1 + p.fly * 0.55);
     ctx.save();
     ctx.translate(p.x, p.y);
 
-    // 影(飛行中は離れて小さく)
-    ctx.fillStyle = 'rgba(0,0,0,' + (0.18 - p.fly * 0.1) + ')';
+    // 影
+    const shadowAlpha = p.giant ? 0.28 : (0.18 - p.fly * 0.1);
+    ctx.fillStyle = 'rgba(0,0,0,' + shadowAlpha + ')';
     ctx.beginPath();
     ctx.ellipse(p.fly * 14, p.fly * 26, 11 * p.scale, 7 * p.scale, p.ang, 0, Math.PI * 2);
     ctx.fill();
@@ -466,11 +818,14 @@
     ctx.rotate(p.ang);
     ctx.scale(s, s);
 
+    // パニック中は赤みがかる
+    const panicAlpha = p.panic > 0 ? Math.min(1, p.panic * 0.4) : 0;
+
     const walking = p.step;
-    const waddle = (p.state === 'seek' || p.state === 'crowd' || p.state === 'idle') ? Math.sin(walking) * 0.06 : 0;
+    const waddle = (p.state !== 'eat' && p.state !== 'panic') ? Math.sin(walking) * 0.06 : 0;
     ctx.rotate(waddle);
 
-    // 尾羽(扇形)
+    // 尾羽
     ctx.fillStyle = p.pal.wing;
     ctx.beginPath();
     ctx.moveTo(-6, 0);
@@ -479,7 +834,7 @@
     ctx.closePath();
     ctx.fill();
 
-    // 翼
+    // 翼(飛行中)
     if (p.fly > 0.05) {
       const fl = Math.sin(p.flap);
       ctx.fillStyle = p.pal.wing;
@@ -491,13 +846,23 @@
       ctx.fill();
     }
 
-    // 体(楕円・進行方向が+x)
-    ctx.fillStyle = p.pal.body;
+    // 体
+    ctx.fillStyle = p.giant
+      ? '#d4a84b'
+      : (panicAlpha > 0 ? blendColor(p.pal.body, '#ff6644', panicAlpha * 0.5) : p.pal.body);
     ctx.beginPath();
     ctx.ellipse(0, 0, 10, 6.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // たたんだ翼の線
+    // でかハトの金の模様
+    if (p.giant) {
+      ctx.fillStyle = 'rgba(255,220,80,0.5)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 6, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // たたんだ翼
     if (p.fly <= 0.05) {
       ctx.fillStyle = p.pal.wing;
       ctx.beginPath();
@@ -508,21 +873,34 @@
       ctx.fill();
     }
 
-    // 頭(歩くと前後にひょこひょこ / ついばみで前へ)
-    const bob = (p.state === 'seek' || p.state === 'crowd' || p.state === 'idle') ? Math.sin(walking) * 1.8 : 0;
+    // 頭
+    const bob = (p.state === 'seek' || p.state === 'crowd' || p.state === 'idle' || p.state === 'panic')
+      ? Math.sin(walking) * (p.state === 'panic' ? 3 : 1.8) : 0;
     const lunge = p.state === 'eat' ? (Math.sin(p.peck) * 0.5 + 0.5) * 4.5 : 0;
     const hx = 9.5 + bob + lunge;
-    // 首の光沢
     ctx.fillStyle = 'rgba(90,170,130,0.5)';
     ctx.beginPath();
     ctx.ellipse(hx - 3.5, 0, 2.8, 2.4, 0, 0, Math.PI * 2);
     ctx.fill();
-    // 頭
-    ctx.fillStyle = p.pal.head;
+    ctx.fillStyle = p.giant ? '#a06030' : p.pal.head;
     ctx.beginPath();
     ctx.arc(hx, 0, 3.6, 0, Math.PI * 2);
     ctx.fill();
-    // くちばし
+    // パニック中は目が×
+    if (p.panic > 0.5) {
+      ctx.strokeStyle = '#ff0000';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(hx - 1, -2.5); ctx.lineTo(hx + 2, -0.5);
+      ctx.moveTo(hx + 2, -2.5); ctx.lineTo(hx - 1, -0.5);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#222';
+      ctx.beginPath();
+      ctx.arc(hx + 0.8, -2.2, 0.9, 0, Math.PI * 2);
+      ctx.arc(hx + 0.8, 2.2, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.fillStyle = '#4a4a4a';
     ctx.beginPath();
     ctx.moveTo(hx + 3, -1.2);
@@ -530,22 +908,26 @@
     ctx.lineTo(hx + 3, 1.2);
     ctx.closePath();
     ctx.fill();
-    // 目(左右)
-    ctx.fillStyle = '#222';
-    ctx.beginPath();
-    ctx.arc(hx + 0.8, -2.2, 0.9, 0, Math.PI * 2);
-    ctx.arc(hx + 0.8, 2.2, 0.9, 0, Math.PI * 2);
-    ctx.fill();
 
     ctx.restore();
   }
 
+  function blendColor(hex, hex2, t) {
+    const r1 = parseInt(hex.slice(1,3),16), g1 = parseInt(hex.slice(3,5),16), b1 = parseInt(hex.slice(5,7),16);
+    const r2 = parseInt(hex2.slice(1,3),16), g2 = parseInt(hex2.slice(3,5),16), b2 = parseInt(hex2.slice(5,7),16);
+    return 'rgb(' + Math.round(r1*(1-t)+r2*t) + ',' + Math.round(g1*(1-t)+g2*t) + ',' + Math.round(b1*(1-t)+b2*t) + ')';
+  }
+
   function draw() {
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
     drawBackground();
+    drawHawk();
     for (const s of seeds) drawSeed(s);
-    // 地上の鳩 → 飛んでいる鳩の順に描画
-    const grounded = pigeons.filter(p => p.fly <= 0.05).sort((a, b) => a.y - b.y);
+
+    const grounded = pigeons.filter(p => p.fly <= 0.05 && !p.giant).sort((a, b) => a.y - b.y);
     const flying = pigeons.filter(p => p.fly > 0.05);
+    const giants = pigeons.filter(p => p.giant);
     for (const p of grounded) drawPigeon(p);
     for (const pt of particles) {
       ctx.fillStyle = 'rgba(184,146,46,' + Math.max(0, pt.life * 2.5) + ')';
@@ -554,6 +936,8 @@
       ctx.fill();
     }
     for (const p of flying) drawPigeon(p);
+    for (const p of giants) drawPigeon(p);
+    ctx.restore();
   }
 
   function loop(now) {
